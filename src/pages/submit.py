@@ -54,6 +54,14 @@ def validate_email(email: str) -> bool:
     return re.match(pattern, email) is not None
 
 
+def resolve_evidence(evidence: Optional[str], custom: Optional[str]) -> Optional[str]:
+    """Map the annotation-method radio choice to the evidence value stored
+    with the submission ('other' resolves to the custom description)."""
+    if evidence == "other":
+        return (custom or "").strip() or None
+    return evidence or None
+
+
 class SubmissionError(Exception):
     """Base exception for submission-related errors."""
 
@@ -391,17 +399,45 @@ contact_section = dmc.Stack(
                     required=True,
                     leftSection=DashIconify(icon="fas fa-envelope"),
                 ),
-                dmc.Select(
-                    id="evidence",
-                    label="Annotation method",
-                    placeholder="Select method",
-                    required=True,
-                    data=[
-                        {"value": "starfish", "label": "starfish"},
-                        {"value": "manual curation", "label": "manual curation"},
-                        {"value": "BLAST", "label": "BLAST"},
-                        {"value": "other", "label": "other"},
+                dmc.Stack(
+                    [
+                        dmc.RadioGroup(
+                            id="evidence",
+                            label="Annotation method",
+                            required=True,
+                            children=dmc.Group(
+                                [
+                                    dmc.Radio("starfish", value="starfish"),
+                                    dmc.Radio("manual curation", value="manual curation"),
+                                    dmc.Radio("BLAST", value="BLAST"),
+                                    dmc.Radio("other", value="other"),
+                                ],
+                                gap="lg",
+                                mt="xs",
+                            ),
+                        ),
+                        html.Div(
+                            dmc.TextInput(
+                                id="evidence-custom",
+                                label="Describe the annotation method",
+                                placeholder="e.g. curated from a publication",
+                            ),
+                            id="evidence-custom-wrap",
+                            style={"display": "none"},
+                        ),
+                        html.Div(
+                            dmc.Alert(
+                                "Please review the starfish output before "
+                                "submitting — raw, unreviewed starfish runs are "
+                                "discouraged.",
+                                color="var(--mantine-color-orange-6)",
+                                variant="light",
+                            ),
+                            id="evidence-starfish-hint",
+                            style={"display": "none"},
+                        ),
                     ],
+                    gap="xs",
                 ),
             ],
         ),
@@ -1037,10 +1073,26 @@ def disable_consent_during_submit(loading):
 
 @callback(
     [
+        Output("evidence-custom-wrap", "style"),
+        Output("evidence-starfish-hint", "style"),
+    ],
+    Input("evidence", "value"),
+)
+def update_evidence_details(evidence):
+    """Show the custom-method field for 'other' and a review hint for 'starfish'."""
+    return (
+        {"display": "block"} if evidence == "other" else {"display": "none"},
+        {"display": "block"} if evidence == "starfish" else {"display": "none"},
+    )
+
+
+@callback(
+    [
         Output("submit-modal", "opened"),
         Output("output-data-upload", "children"),
         Output("uploader", "value"),
         Output("evidence", "value", allow_duplicate=True),
+        Output("evidence-custom", "value", allow_duplicate=True),
         Output("comment", "value", allow_duplicate=True),
         Output("submit-primary-seq-ids", "data", allow_duplicate=True),
         Output("submit-location-rows", "data", allow_duplicate=True),
@@ -1063,6 +1115,7 @@ def disable_consent_during_submit(loading):
         State("submit-location-rows", "data"),
         State("uploader", "value"),
         State("evidence", "value"),
+        State("evidence-custom", "value"),
         State("comment", "value"),
     ],
     running=[
@@ -1085,11 +1138,12 @@ def submit_ship(
     location_rows,
     uploader,
     evidence,
+    evidence_custom,
     comment,
 ):
     """Validate and queue one or more Starship submissions."""
     triggered_id = ctx.triggered_id if ctx.triggered else None
-    no_update_tail = (dash.no_update,) * 7
+    no_update_tail = (dash.no_update,) * 8
 
     if triggered_id == "close":
         return (False, "", *no_update_tail)
@@ -1109,6 +1163,17 @@ def submit_ship(
             *no_update_tail,
         )
 
+    resolved_evidence = resolve_evidence(evidence, evidence_custom)
+    if evidence == "other" and not resolved_evidence:
+        error_response = handle_submission_error(
+            ValidationError("Describe the annotation method when choosing 'other'.")
+        )
+        return (
+            error_response["modal_open"],
+            error_response["message"],
+            *no_update_tail,
+        )
+
     try:
         entries = collect_all_submission_entries(
             fasta_prefill=fasta_prefill,
@@ -1120,7 +1185,7 @@ def submit_ship(
             anno_date=anno_date,
             location_rows=location_rows,
             uploader=uploader,
-            evidence=evidence,
+            evidence=resolved_evidence,
             comment=comment,
         )
 
@@ -1132,7 +1197,7 @@ def submit_ship(
             group_id,
             entries,
             uploader=uploader,
-            evidence=evidence,
+            evidence=resolved_evidence,
             comment=comment,
         )
         if uploader:
@@ -1143,6 +1208,7 @@ def submit_ship(
         return (
             True,
             message,
+            "",
             "",
             "",
             "",
