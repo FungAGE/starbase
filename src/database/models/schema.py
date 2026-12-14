@@ -49,6 +49,36 @@ class DatabaseVersion(Base):
     created_by = Column(String, default="system")
 
 
+class AccessionCounter(Base):
+    """Last accession number handed out per prefix (SSA, SSB).
+
+    Only src/utils/accessions.mint_accession() writes it, under a row lock.
+    Numbers only go up: a retired or released number is never reused.
+    """
+
+    __tablename__ = "accession_counters"
+    prefix = Column(String(3), primary_key=True)
+    last_value = Column(Integer, nullable=False, default=0)
+
+
+class AccessionReservation(Base):
+    """An accession tag minted for a staging submission before promotion.
+
+    status: reserved (minted at Process), consumed (used at Promote),
+    released (submission rejected; the number stays retired).
+    """
+
+    __tablename__ = "accession_reservations"
+    tag = Column(String(20), primary_key=True)
+    prefix = Column(String(3), nullable=False)
+    submission_id = Column(
+        Integer, ForeignKey("submissions.id", ondelete="SET NULL"), nullable=True
+    )
+    status = Column(String(20), nullable=False, default="reserved")
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    consumed_at = Column(DateTime, nullable=True)
+
+
 class Accessions(Base):
     __tablename__ = "accessions"
     id = Column(Integer, primary_key=True)
@@ -599,6 +629,10 @@ class StarfishElement(Base):
 # created by migrations and by a runtime pass in src/database/migrations.py;
 # declaring them here makes a fresh create_all() match production.
 _INDEXES = {
+    "idx_accession_reservations_submission_id": (
+        AccessionReservation,
+        ["submission_id"],
+    ),
     "idx_accessions_tag": (Accessions, ["accession_tag"]),
     "idx_annotation_history_annotation_id": (AnnotationHistory, ["annotation_id"]),
     "idx_annotations_assigned_to": (Annotation, ["assigned_to"]),

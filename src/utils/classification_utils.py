@@ -25,7 +25,7 @@ from Bio import SeqIO
 from Bio.Seq import Seq
 import networkx as nx
 
-from typing import Optional, Tuple, Dict, Any
+from typing import Callable, Optional, Tuple, Dict, Any
 from src.database.sql_manager import fetch_ships, fetch_captains
 from src.utils.blast_data import WorkflowState, ClassificationData
 
@@ -241,6 +241,7 @@ def assign_accession(
     threshold: float = 0.95,
     precomputed_sig_path: str = None,
     precomputed_ref_path: str = None,
+    mint_new: Optional[Callable[[], str]] = None,
 ) -> Tuple[str, bool]:
     """Assign an accession to a new sequence.
 
@@ -256,6 +257,11 @@ def assign_accession(
         threshold: Similarity threshold for "almost identical" matches
         precomputed_sig_path: Path to pre-computed sourmash signature file (optional, for efficiency)
         precomputed_ref_path: Path to pre-computed reference FASTA for minimap2 (optional, for efficiency)
+        mint_new: Called when the sequence needs a new SSA; returns the new tag.
+            Callers that store the result must pass one that mints from the
+            database (src.utils.accessions.mint_accession / reserve_accession).
+            Without it, a preview tag is computed from existing_ships only and
+            is not safe to store.
 
     Returns:
         Tuple[str, bool]: (accession, needs_review)
@@ -318,7 +324,9 @@ def assign_accession(
                 "No highly similar matches found - generating new accession..."
             )
             review_flag = True
-            new_accession = generate_new_accession(existing_ships)
+            new_accession = (
+                mint_new() if mint_new else generate_new_accession(existing_ships)
+            )
             logger.debug(f"Generated new accession: {new_accession}")
             accession = new_accession
         return accession, review_flag
@@ -335,17 +343,17 @@ def assign_accession(
         return similar_match, True
 
     logger.debug("Step 4: No matches found - generating new accession...")
-    new_accession = generate_new_accession(existing_ships)
+    new_accession = mint_new() if mint_new else generate_new_accession(existing_ships)
     logger.debug(f"Generated new accession: {new_accession}")
     return new_accession, True
 
 
 def generate_new_accession(existing_ships: pd.DataFrame) -> str:
-    """
-    Generate accessions for a new sequence.
-    1. Extract existing accession numbers
-    2. Find next available number
-    3. Return new accession number
+    """Preview the next SSA tag from existing_ships only.
+
+    Not safe to store: it sees only the rows in existing_ships, holds no lock
+    and reserves nothing. Tags that are stored come from
+    src.utils.accessions.mint_accession().
     """
     existing_nums = [
         int(acc.replace("SSA", "").split(".")[0])
@@ -378,36 +386,15 @@ def get_version_sort_key(version_tag):
 
 
 def get_next_available_accession(session, accession_type: str):
-    """Get the next unused accession tag (full string, e.g. 'SSB0000002')."""
-    if accession_type == "SSB":
-        max_query = text("""
-        SELECT COALESCE(MAX(CAST(SUBSTR(ship_accession_tag, 4) AS INTEGER)), 0)
-        FROM ship_accessions
-        WHERE ship_accession_tag GLOB 'SSB[0-9]*'
-        """)
-        exists_query = text(
-            "SELECT 1 FROM ship_accessions WHERE ship_accession_tag = :tag LIMIT 1"
-        )
-    elif accession_type == "SSA":
-        max_query = text("""
-        SELECT COALESCE(MAX(CAST(SUBSTR(accession_tag, 4) AS INTEGER)), 0)
-        FROM accessions
-        WHERE accession_tag GLOB 'SSA[0-9]*'
-        """)
-        exists_query = text(
-            "SELECT 1 FROM accessions WHERE accession_tag = :tag LIMIT 1"
-        )
-    else:
+    """Mint the next accession tag of accession_type ("SSA" or "SSB") in session.
+
+    Kept for old callers; see src.utils.accessions.mint_accession().
+    """
+    from src.utils.accessions import mint_accession
+
+    if accession_type not in ("SSA", "SSB"):
         raise ValueError(f"Invalid accession type: {accession_type}")
-
-    next_num = (session.execute(max_query).scalar() or 0) + 1
-    for _ in range(100):
-        candidate = f"{accession_type}{next_num:07d}"
-        if not session.execute(exists_query, {"tag": candidate}).fetchone():
-            return candidate
-        next_num += 1
-
-    raise RuntimeError(f"Could not find unused {accession_type} accession tag")
+    return mint_accession(session, accession_type)
 
 
 def ensure_ship_has_ssb(session, ship_id: int) -> str:
@@ -423,7 +410,7 @@ def ensure_ship_has_ssb(session, ship_id: int) -> str:
         ship_id: ships.id.
 
     Returns:
-        The ship's SSB tag (e.g. 'SSB0000042').
+        The ship's SSB tag (e.g. 'SSB000042').
     """
     existing = session.execute(
         text("SELECT ship_accession_tag FROM ship_accessions WHERE ship_id = :ship_id"),
