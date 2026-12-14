@@ -357,3 +357,51 @@ def set_ship_deleted(joined_ship_id: int, deleted: bool = True) -> bool:
         return _get_impl().set_ship_deleted(joined_ship_id, deleted=deleted)
 
     return _via_backend(_http, _local)
+
+
+# ── Public submission queue (table submissions) ─────────────────────────────
+# No caching: the queue changes with every submission.
+
+
+def _submissions_impl():
+    import src.database.submissions_manager_impl as impl
+
+    return impl
+
+
+def create_submission(fields: dict[str, Any]) -> int:
+    """Insert a submission row; returns its id."""
+    return _via_backend(
+        lambda: backend_client.create_submission(fields),
+        lambda: _submissions_impl().create_submission(fields),
+    )
+
+
+def update_submission_record(
+    sub_id: int, accession: str | None = None, needs_review: bool | None = None
+) -> bool:
+    """Set accession_tag and/or needs_review on a submission row."""
+    return _via_backend(
+        lambda: backend_client.update_submission_record(
+            sub_id, accession=accession, needs_review=needs_review
+        ),
+        lambda: _submissions_impl().update_submission_record(
+            sub_id, accession=accession, needs_review=needs_review
+        ),
+    )
+
+
+def fetch_pending_submissions(limit: int = 50) -> list[dict[str, Any]]:
+    """Pending/processed submission groups, newest first (raw uploader)."""
+    return _via_backend(
+        lambda: backend_client.fetch_pending_submissions(limit),
+        lambda: _submissions_impl().fetch_pending_submissions(limit),
+    )
+
+
+def fetch_top_contributors(limit: int = 10) -> list[dict[str, Any]]:
+    """Uploaders by submission count (raw uploader)."""
+    return _via_backend(
+        lambda: backend_client.fetch_top_contributors(limit),
+        lambda: _submissions_impl().fetch_top_contributors(limit),
+    )

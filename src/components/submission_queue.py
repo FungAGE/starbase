@@ -6,11 +6,10 @@ Shows all pending/open submissions with anonymized user information.
 """
 
 import dash_mantine_components as dmc
-from sqlalchemy import text
 from typing import List, Dict, Any
 
 from src.config.logging import get_logger
-from src.database.sql_engine import get_submissions_session
+from src.database import sql_manager
 
 logger = get_logger(__name__)
 
@@ -44,51 +43,29 @@ def get_pending_submissions() -> List[Dict[str, Any]]:
     Returns one row per submission group (most recent ship row per group).
     """
     try:
-        with get_submissions_session() as session:
-            query = text("""
-                SELECT
-                    COALESCE(submission_group_id, CAST(id AS TEXT)) AS submission_group_id,
-                    MIN(id) AS id,
-                    COUNT(*) AS ship_count,
-                    MIN(seq_filename) AS seq_filename,
-                    MIN(seq_date) AS seq_date,
-                    MIN(uploader) AS uploader,
-                    MIN(evidence) AS evidence,
-                    MIN(genus) AS genus,
-                    MIN(species) AS species,
-                    MIN(processing_status) AS processing_status
-                FROM submissions
-                WHERE processing_status IN ('pending', 'processed')
-                  AND (needs_review = TRUE OR needs_review IS NULL)
-                GROUP BY COALESCE(submission_group_id, CAST(id AS TEXT))
-                ORDER BY MIN(id) DESC
-                LIMIT 50
-            """)
+        rows = sql_manager.fetch_pending_submissions(limit=50)
+        submissions = []
 
-            result = session.execute(query)
-            submissions = []
+        for row in rows:
+            group_id = row.get("submission_group_id") or str(row["id"])
+            status = row.get("processing_status") or "pending"
+            submissions.append(
+                {
+                    "id": row["id"],
+                    "group_id": group_id,
+                    "ship_count": row.get("ship_count"),
+                    "filename": row.get("seq_filename"),
+                    "date": row.get("seq_date"),
+                    "submitter": anonymize_email(row.get("uploader")),
+                    "evidence": row.get("evidence"),
+                    "genus": row.get("genus"),
+                    "species": row.get("species"),
+                    "processing_status": status,
+                    "created_at": row["id"],
+                }
+            )
 
-            for row in result:
-                group_id = row.submission_group_id or str(row.id)
-                status = row.processing_status or "pending"
-                submissions.append(
-                    {
-                        "id": row.id,
-                        "group_id": group_id,
-                        "ship_count": row.ship_count,
-                        "filename": row.seq_filename,
-                        "date": row.seq_date,
-                        "submitter": anonymize_email(row.uploader),
-                        "evidence": row.evidence,
-                        "genus": row.genus,
-                        "species": row.species,
-                        "processing_status": status,
-                        "created_at": row.id,
-                    }
-                )
-
-            return submissions
-
+        return submissions
     except Exception as e:
         logger.error(f"Error fetching pending submissions: {str(e)}")
         return []
