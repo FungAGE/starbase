@@ -66,6 +66,19 @@ DB_PATHS = {
     "telemetry": os.path.join(_local_db_root, "telemetry.sqlite"),
 }
 
+# DATABASE_URL: SQLAlchemy URL of the main starbase database (starbase +
+# submissions tables), e.g. postgresql+psycopg2://user:pass@postgres:5432/starbase.
+# Unset: fall back to the SQLite file in DB_PATHS["starbase"].
+# Telemetry is not covered: it always stays a local SQLite file.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+STARBASE_DATABASE_URL = DATABASE_URL or f"sqlite:///{_starbase_db_path}"
+
+# SQLite only: enforce foreign keys on app connections (PRAGMA foreign_keys).
+# Existing orphan rows stay readable; only new or changed FK values are
+# checked. Alembic migrations use their own engine and never set it, so
+# batch table rebuilds cannot cascade.
+SQLITE_FOREIGN_KEYS = os.getenv("SQLITE_FOREIGN_KEYS", "true").lower() == "true"
+
 # Starfish pipeline run working directories (backend / monolith only) --
 # one subdir per run: {id}_{run_name}/{samplesheet.csv, results/, starfish.log}
 STARFISH_RUNS_DIR = os.path.join(_compute_data_root, "starfish_runs")
