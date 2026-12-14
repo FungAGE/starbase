@@ -695,6 +695,7 @@ def perform_database_insertion(
     anno_filename: Optional[str],
     anno_date: Optional[float],
     seq_date: float,
+    session=None,
 ) -> Dict[str, Any]:
     """
     Insert processed submission into database.
@@ -705,6 +706,8 @@ def perform_database_insertion(
         anno_filename: Optional GFF filename
         anno_date: Optional GFF upload timestamp
         seq_date: FASTA upload timestamp
+        session: Optional caller-owned session; the insert then joins the
+            caller's transaction and is not committed here.
 
     Returns:
         Dict with insertion results
@@ -740,7 +743,7 @@ def perform_database_insertion(
                 # Don't fail submission if GFF parsing fails
 
         # Use SubmissionProcessor for database insertion
-        processor = SubmissionProcessor(dry_run=False)
+        processor = SubmissionProcessor(dry_run=False, session=session)
         result = processor.process_submission(processed_data)
 
         if not result["success"]:

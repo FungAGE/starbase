@@ -4,17 +4,15 @@ Runs on backend only (or monolith local-debug). Imported directly by
 backend/routers/admin.py -- no HTTP hop server-side. Mirrors the
 sql_manager.py / sql_manager_impl.py split.
 
-promote_submission still opens two separate sessions (get_submissions_session
-for the staging row, SubmissionProcessor's own StarbaseSession for the main-DB
-insert) even though both now point at the same physical starbase.sqlite file
-(see settings.py DB_PATHS unification) -- not a single transaction yet.
-SubmissionProcessor is called from several other places (batch CLI tools),
-so making it accept an externally-managed session is a separate, wider change,
-not bundled into this move.
+promote_submission runs in one transaction: it claims the staging row
+(compare-and-set on processing_status), inserts into the main tables through
+SubmissionProcessor with the same session, and consumes the accession
+reservation. Either all of it commits or none of it does, and a second
+promote of the same submission finds nothing to claim.
 """
 
 from src.config.logging import get_logger
-from src.database.sql_engine import get_submissions_session
+from src.database.sql_engine import get_starbase_session, get_submissions_session
 from sqlalchemy import text
 
 logger = get_logger(__name__)
@@ -35,6 +33,7 @@ def promote_submission(sub_id: int):
 
     Returns (success: bool, accession: str|None, error: str|None).
     """
+    from src.utils.accessions import consume_reservation
     from src.utils.web_submission_adapter import (
         perform_database_insertion,
         parse_submission_fasta,
@@ -109,26 +108,39 @@ def promote_submission(sub_id: int):
             if row.get("classification_haplotype"):
                 processed_data["ship_haplotype"] = row["classification_haplotype"]
 
-        result = perform_database_insertion(
-            processed_data,
-            anno_contents=row.get("anno_contents"),
-            anno_filename=row.get("anno_filename"),
-            anno_date=None,
-            seq_date=0,
-        )
-
-        with get_submissions_session() as session:
-            session.execute(
+        with get_starbase_session() as session:
+            # Claim the row first. Only one promote can move it from
+            # 'processed' to 'promoted'; the claim also takes the write lock
+            # (SQLite) or row lock (Postgres) for the rest of the transaction.
+            claimed = session.execute(
                 text(
                     """
                     UPDATE submissions
-                    SET needs_review = 0, processing_status = 'promoted'
-                    WHERE id = :id
+                    SET needs_review = FALSE, processing_status = 'promoted'
+                    WHERE id = :id AND processing_status = 'processed'
                     """
                 ),
                 {"id": sub_id},
+            ).rowcount
+            if not claimed:
+                return (
+                    False,
+                    None,
+                    f"Submission {sub_id} was already promoted or changed "
+                    f"by another request",
+                )
+
+            result = perform_database_insertion(
+                processed_data,
+                anno_contents=row.get("anno_contents"),
+                anno_filename=row.get("anno_filename"),
+                anno_date=None,
+                seq_date=0,
+                session=session,
             )
-            session.commit()
+            consume_reservation(session, staging_accession)
+            # Leaving the with block commits everything at once; an
+            # exception rolls back the claim and the inserts together.
 
         logger.info(
             "Promoted submission %s → accession %s", sub_id, result["accession"]
