@@ -65,7 +65,7 @@ CSV_FIELDNAMES = [
 JGI_GENOMES_SQL = """
 SELECT id, ome, biosample, assembly_accession, taxonomy_id
 FROM genomes
-WHERE lower(genomeSource) = 'jgi'
+WHERE lower("genomeSource") = 'jgi'
   AND biosample IS NOT NULL
   AND trim(biosample) != ''
 {filters}
@@ -332,7 +332,7 @@ def _load_ncbi_genome_index() -> dict[str, list[tuple[int, str, str | None]]]:
     sql = """
     SELECT id, ome, assembly_accession
     FROM genomes
-    WHERE lower(genomeSource) = 'ncbi'
+    WHERE lower("genomeSource") = 'ncbi'
       AND assembly_accession IS NOT NULL
       AND trim(assembly_accession) != ''
     """

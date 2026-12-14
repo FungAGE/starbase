@@ -23,9 +23,9 @@ logger = get_logger(__name__)
 # included -- see alembic/versions/m6n7o8p9q0r1_*.
 _QUERIES = {
     "joined_ships": """
-        SELECT j.id, j.starshipID, j.curated_status, j.evidence, j.source, j.tax_id,
+        SELECT j.id, j."starshipID", j.curated_status, j.evidence, j.source, j.tax_id,
                a.accession_tag,
-               f.familyName,
+               f."familyName",
                n.navis_name,
                h.haplotype_name,
                t.name AS taxonomy_name, t.genus, t.species
@@ -49,32 +49,32 @@ _QUERIES = {
         ORDER BY submission_group_id DESC, id ASC
         """,
     "taxonomy": """
-        SELECT id, name, taxID, genus, species, strain, kingdom, phylum
+        SELECT id, name, "taxID", genus, species, strain, kingdom, phylum
         FROM taxonomy
         ORDER BY id
         """,
     "papers": """
-        SELECT id, Title, Author, PublicationYear, DOI, Url,
-               shortCitation, starshipMentioned, typePaper
+        SELECT id, "Title", "Author", "PublicationYear", "DOI", "Url",
+               "shortCitation", "starshipMentioned", "typePaper"
         FROM papers
         ORDER BY id
         """,
     "family_names": """
-        SELECT id, familyName, longFamilyID, oldFamilyID, otherFamilyID,
-               clade, newFamilyID, type_element_reference, notes
+        SELECT id, "familyName", "longFamilyID", "oldFamilyID", "otherFamilyID",
+               clade, "newFamilyID", type_element_reference, notes
         FROM family_names
         ORDER BY id
         """,
     "navis_names": """
         SELECT n.id, n.navis_name, n.previous_navis_name, n.activity,
-               f.familyName
+               f."familyName"
         FROM navis_names n
         LEFT JOIN family_names f ON n.ship_family_id = f.id
         ORDER BY n.id
         """,
     "haplotype_names": """
         SELECT h.id, h.haplotype_name, h.previous_haplotype_name, h.activity,
-               n.navis_name, f.familyName
+               n.navis_name, f."familyName"
         FROM haplotype_names h
         LEFT JOIN navis_names n ON h.navis_id = n.id
         LEFT JOIN family_names f ON h.ship_family_id = f.id
@@ -92,7 +92,7 @@ _QUERIES = {
         ORDER BY sa.id
         """,
     "genomes": """
-        SELECT g.id, g.ome, g.version, g.genomeSource, g.citation,
+        SELECT g.id, g.ome, g.version, g."genomeSource", g.citation,
                g.biosample, g.acquisition_date, g.assembly_accession, g.taxonomy_id,
                t.name AS taxonomy_name
         FROM genomes g
@@ -123,20 +123,21 @@ def do_insert(table_key: str, col_values: dict):
     for c in cols:
         v = col_values[c]
         if c in BOOLEAN_COLS:
-            v = 1 if str(v).lower() in ("true", "1", "yes") else 0
+            v = str(v).lower() in ("true", "1", "yes")
         values[c] = v
 
     col_refs = ", ".join(sql_col_ref(c) for c in cols)
     placeholders = ", ".join(f":{c}" for c in cols)
     sql = text(
-        f"INSERT INTO {config['sql_table']} ({col_refs}) VALUES ({placeholders})"
+        f"INSERT INTO {config['sql_table']} ({col_refs}) VALUES ({placeholders}) "
+        f"RETURNING {sql_col_ref(config['pk'])}"
     )
 
     try:
         with get_starbase_session() as session:
-            result = session.execute(sql, values)
+            # RETURNING, not cursor.lastrowid: psycopg2 has no usable lastrowid.
+            new_id = session.execute(sql, values).scalar()
             session.commit()
-            new_id = result.lastrowid
         logger.info("admin INSERT %s: %r (id=%s)", config["sql_table"], values, new_id)
         return True, None, new_id
     except Exception as exc:
@@ -153,10 +154,10 @@ def do_update(table_key: str, row_id, col_id: str, new_value):
     config = TABLE_CONFIG[table_key]
 
     if col_id in BOOLEAN_COLS:
-        new_value = 1 if str(new_value).lower() in ("true", "1", "yes") else 0
+        new_value = str(new_value).lower() in ("true", "1", "yes")
 
     sql = text(
-        f"UPDATE {config['sql_table']} SET {sql_col_ref(col_id)} = :val WHERE {config['pk']} = :pk"
+        f"UPDATE {config['sql_table']} SET {sql_col_ref(col_id)} = :val WHERE {sql_col_ref(config['pk'])} = :pk"
     )
 
     try:

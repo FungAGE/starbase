@@ -54,6 +54,7 @@ from src.utils.classification_utils import (
     generate_md5_hash,
 )
 from src.utils.seq_utils import clean_sequence, revcomp
+from src.utils.accessions import mint_accession, strip_version
 from src.database.sql_manager import fetch_ships
 
 logger = get_logger(__name__)
@@ -248,9 +249,12 @@ def check_sequence_duplicate(
         # Found exact match - check if it's from a different taxon
         for ship in matching_ships:
             # Get taxonomy info for this ship
+            # Soft-deleted records do not count: a deleted entry must not
+            # block resubmitting the same sequence.
             joined_ship = (
                 session.query(JoinedShips)
                 .filter(JoinedShips.ship_id == ship.id)
+                .filter(JoinedShips.is_deleted.is_(False))
                 .first()
             )
 
@@ -490,7 +494,7 @@ def _create_ship_with_accession_tag(
 
     SSB (ship_accession) rows are created later by ensure_ship_has_ssb().
     """
-    tag = accession_tag.split(".")[0] if "." in accession_tag else accession_tag
+    tag = strip_version(accession_tag)
 
     accession = (
         session.query(Accessions).filter(Accessions.accession_tag == tag).first()
@@ -521,8 +525,17 @@ def _create_ship_with_accession_tag(
 class SubmissionProcessor:
     """Main class for processing submissions."""
 
-    def __init__(self, dry_run: bool = False):
+    def __init__(self, dry_run: bool = False, session=None):
+        """
+        Args:
+            dry_run: Validate and check duplicates, but write nothing.
+            session: Optional SQLAlchemy session owned by the caller. Inserts
+                then run in the caller's transaction and are only flushed;
+                the caller commits or rolls back (atomic promote). Without
+                it, each insert commits in a session of its own.
+        """
         self.dry_run = dry_run
+        self.session = session
         self.stats = {
             "total": 0,
             "validated": 0,
@@ -643,7 +656,8 @@ class SubmissionProcessor:
         Returns:
             Tuple of (ship_id, accession_tag)
         """
-        session = StarbaseSession()
+        owns_session = self.session is None
+        session = StarbaseSession() if owns_session else self.session
 
         try:
             clean_seq = clean_sequence(data["sequence"])
@@ -752,7 +766,13 @@ class SubmissionProcessor:
                     accession_tag = accession.accession_tag if accession else None
                 if not accession_tag:
                     existing_ships = fetch_ships(with_sequence=True)
-                    accession_tag, _ = assign_accession(clean_seq, existing_ships)
+                    accession_tag, _ = assign_accession(
+                        clean_seq,
+                        existing_ships,
+                        mint_new=lambda: mint_accession(session, "SSA"),
+                    )
+                    # assign_accession may return a display tag ("SSA000123.1").
+                    accession_tag = strip_version(accession_tag)
                     new_accession = Accessions(
                         accession_tag=accession_tag, version_tag=1
                     )
@@ -763,12 +783,21 @@ class SubmissionProcessor:
                         ship.accession_id = new_accession.id
             else:
                 existing_ships = fetch_ships(with_sequence=True)
-                accession_tag, _ = assign_accession(clean_seq, existing_ships)
+                accession_tag, _ = assign_accession(
+                    clean_seq,
+                    existing_ships,
+                    mint_new=lambda: mint_accession(session, "SSA"),
+                )
                 ship, accession, ship_id, accession_tag = (
                     _create_ship_with_accession_tag(session, clean_seq, accession_tag)
                 )
 
             ensure_ship_has_ssb(session, ship_id)
+            ship_accession_id = (
+                session.query(ShipAccessions.id)
+                .filter(ShipAccessions.ship_id == ship_id)
+                .scalar()
+            )
 
             taxonomy_id = self._get_or_create_taxonomy(session, data)
             family_id = self._get_or_create_family(session, data)
@@ -785,6 +814,7 @@ class SubmissionProcessor:
                 starshipID=data["starshipID"],
                 ship_id=ship_id,
                 accession_id=acc_id,
+                ship_accession_id=ship_accession_id,
                 evidence=data["evidence"],
                 source=data["source"],
                 curated_status=data.get("curated_status", "uncurated"),
@@ -807,7 +837,10 @@ class SubmissionProcessor:
                 session, data, ship_id, data.get("captain_id")
             )
 
-            session.commit()
+            if owns_session:
+                session.commit()
+            else:
+                session.flush()
             logger.info(
                 f"Successfully inserted {data['starshipID']} (ship_id={ship_id}, accession={accession_tag})"
             )
@@ -815,11 +848,14 @@ class SubmissionProcessor:
             return ship_id, accession_tag
 
         except Exception as e:
-            session.rollback()
+            # A caller-owned session is rolled back by its owner.
+            if owns_session:
+                session.rollback()
             logger.error(f"Database error: {str(e)}")
             raise
         finally:
-            session.close()
+            if owns_session:
+                session.close()
 
     def _get_or_create_taxonomy(self, session, data: Dict) -> Optional[int]:
         """Get or create taxonomy record."""

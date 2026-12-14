@@ -111,6 +111,16 @@ else
     export SQLALCHEMY_SILENCE_UBER_WARNING=1
 fi
 
+# Monolith mode (no BACKEND_API_URL): this pod owns the starbase database.
+# Migrate once here, before uvicorn forks its workers, instead of in every worker's initialize_app().
+python -c "
+from src.config.settings import BACKEND_API_URL
+if not BACKEND_API_URL:
+    from src.database.migrations import run_alembic_migrations
+    run_alembic_migrations()
+" || exit 1
+export STARBASE_MIGRATIONS_DONE=1
+
 # Check if --dev flag was provided
 if [ "$DEV_MODE" = "true" ]; then
     # Development mode with reload

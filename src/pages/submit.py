@@ -10,9 +10,7 @@ from dash.exceptions import PreventUpdate
 import datetime
 from typing import Dict, Any, Optional
 import re
-from src.database.sql_engine import get_submissions_session
-from src.database.models.schema import Submission
-from sqlalchemy.exc import SQLAlchemyError
+from src.database import sql_manager
 from src.components.ui import create_file_upload, _i, _lt
 
 from src.config.logging import get_logger
@@ -753,62 +751,56 @@ def insert_submission(
                 "%Y-%m-%d %H:%M:%S"
             )
 
-        with get_submissions_session() as session:
-            submission = Submission(
-                seq_contents=seq_decoded,
-                seq_filename=seq_filename,
-                seq_date=seq_datetime_str,
-                anno_contents=anno_decoded,
-                anno_filename=anno_filename_val,
-                anno_date=anno_datetime_str,
-                uploader=uploader,
-                evidence=evidence,
-                genus=genus,
-                species=species,
-                strain=strain,
-                hostchr=hostchr,
-                shipstart=shipstart,
-                shipend=shipend,
-                shipstrand=shipstrand,
-                assembly_accession=assembly_accession,
-                comment=comment,
-                accession_tag=accession,
-                needs_review=needs_review,
-                submission_group_id=submission_group_id,
-                processing_status=processing_status,
-                classification_source=classification.get("source")
+        # Through sql_manager: the backend API on a split deploy, the local
+        # database only in a monolith.
+        fields = dict(
+            seq_contents=seq_decoded,
+            seq_filename=seq_filename,
+            seq_date=seq_datetime_str,
+            anno_contents=anno_decoded,
+            anno_filename=anno_filename_val,
+            anno_date=anno_datetime_str,
+            uploader=uploader,
+            evidence=evidence,
+            genus=genus,
+            species=species,
+            strain=strain,
+            hostchr=hostchr,
+            shipstart=shipstart,
+            shipend=shipend,
+            shipstrand=shipstrand,
+            assembly_accession=assembly_accession,
+            comment=comment,
+            accession_tag=accession,
+            needs_review=needs_review,
+            submission_group_id=submission_group_id,
+            processing_status=processing_status,
+            classification_source=classification.get("source")
+            if classification
+            else None,
+            classification_family=classification.get("family")
+            if classification
+            else None,
+            classification_navis=classification.get("navis")
+            if classification
+            else None,
+            classification_haplotype=(
+                classification["haplotype"].get("haplotype_name")
                 if classification
-                else None,
-                classification_family=classification.get("family")
-                if classification
-                else None,
-                classification_navis=classification.get("navis")
-                if classification
-                else None,
-                classification_haplotype=(
-                    classification["haplotype"].get("haplotype_name")
-                    if classification
-                    and isinstance(classification.get("haplotype"), dict)
-                    else (classification.get("haplotype") if classification else None)
-                ),
-                closest_match=classification.get("closest_match")
-                if classification
-                else None,
-                classification_confidence=classification.get("confidence")
-                if classification
-                else None,
-            )
-            session.add(submission)
-            session.commit()
-            session.refresh(submission)
-            logger.debug(
-                f"Successfully inserted submission {submission.id} for {seq_filename}"
-            )
-            return submission.id
+                and isinstance(classification.get("haplotype"), dict)
+                else (classification.get("haplotype") if classification else None)
+            ),
+            closest_match=classification.get("closest_match")
+            if classification
+            else None,
+            classification_confidence=classification.get("confidence")
+            if classification
+            else None,
+        )
+        submission_id = sql_manager.create_submission(fields)
+        logger.debug(f"Successfully inserted submission {submission_id} for {seq_filename}")
+        return submission_id
 
-    except SQLAlchemyError as e:
-        logger.error(f"Database error during submission: {str(e)}")
-        raise
     except Exception as e:
         logger.error(f"Error processing submission: {str(e)}")
         raise
@@ -826,26 +818,15 @@ def update_submission_record(
         needs_review: Whether the submission needs curator review
     """
     try:
-        from sqlalchemy import update
-        from src.database.models.schema import Submission
-
-        updates = {}
-        if accession is not None:
-            updates["accession_tag"] = accession
-        if needs_review is not None:
-            updates["needs_review"] = needs_review
-        if not updates:
+        if accession is None and needs_review is None:
             return
-
-        with get_submissions_session() as session:
-            stmt = (
-                update(Submission)
-                .where(Submission.id == db_submission_id)
-                .values(**updates)
-            )
-            session.execute(stmt)
-            session.commit()
-            logger.debug(f"Updated submission {db_submission_id}: {updates}")
+        sql_manager.update_submission_record(
+            db_submission_id, accession=accession, needs_review=needs_review
+        )
+        logger.debug(
+            f"Updated submission {db_submission_id}: accession={accession}, "
+            f"needs_review={needs_review}"
+        )
     except Exception as e:
         logger.error(f"Failed to update submission record {db_submission_id}: {str(e)}")
 

@@ -22,7 +22,6 @@ from src.config.celery_config import run_task, celery
 
 from src.config import backend_client
 from src.config.sentry import init_sentry
-from src.database.migrations import create_database_indexes
 
 
 logger = get_logger(__name__)
@@ -167,10 +166,13 @@ def initialize_app():
             # schema does not match the code, so let it propagate and fail the
             # boot: a pod that starts on a half-migrated schema serves wrong
             # data or runtime SQL errors instead of being rolled back.
-            from src.database.migrations import run_alembic_migrations
+            # start-script.sh runs the migrations once before uvicorn forks
+            # its workers and sets STARBASE_MIGRATIONS_DONE. Other entry points
+            # (python app.py, tests) still migrate here.
+            if os.environ.get("STARBASE_MIGRATIONS_DONE") != "1":
+                from src.database.migrations import run_alembic_migrations
 
-            run_alembic_migrations()
-            create_database_indexes()
+                run_alembic_migrations()
 
             if not IS_DEV:
                 try:

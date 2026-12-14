@@ -25,6 +25,21 @@ if config.config_file_name is not None:
 # Set the target metadata for 'autogenerate' support
 target_metadata = Base.metadata
 
+# Database URL. src.database.migrations.alembic_config() sets it explicitly
+# (attributes["explicit_url"]). From the alembic CLI, DATABASE_URL wins over
+# the SQLite default in alembic.ini, so the CLI and the app migrate the same
+# database.
+if not config.attributes.get("explicit_url"):
+    from src.config.settings import DATABASE_URL
+
+    if DATABASE_URL:
+        config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
+
+
+def _use_batch(url_or_dialect_name) -> bool:
+    """Batch mode (copy-and-move table rebuilds) is needed only on SQLite."""
+    return str(url_or_dialect_name).startswith("sqlite")
+
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -50,7 +65,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=True,
+        render_as_batch=_use_batch(url),
     )
 
     with context.begin_transaction():
@@ -74,7 +89,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            render_as_batch=True,
+            render_as_batch=_use_batch(connection.dialect.name),
         )
 
         with context.begin_transaction():

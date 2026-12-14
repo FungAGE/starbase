@@ -15,7 +15,7 @@ It handles:
 import base64
 import datetime
 import os
-from typing import Dict, Any, List, Optional, Set
+from typing import Callable, Dict, Any, List, Optional, Set
 from Bio import SeqIO
 from io import StringIO
 
@@ -36,6 +36,7 @@ from src.utils.classification_utils import (
 from src.database.sql_manager import fetch_ships, fetch_meta_data
 from src.database.sql_engine import get_submissions_session
 from sqlalchemy import text
+from src.utils.accessions import reserve_accession
 
 logger = get_logger(__name__)
 
@@ -616,6 +617,7 @@ def process_submission_data(
 def process_submission_to_staging(
     processed_data: Dict[str, Any],
     existing_ships: Optional[pd.DataFrame] = None,
+    mint_new: Optional[Callable[[], str]] = None,
 ) -> Dict[str, Any]:
     """
     Process submission for staging only (submissions DB). Does NOT insert into main DB.
@@ -625,9 +627,14 @@ def process_submission_to_staging(
 
     Args:
         processed_data: Output from process_submission_data()
+        existing_ships: Accession reference pool (fetched if None)
+        mint_new: Mints the tag when the sequence needs a new SSA. Pass one
+            whenever the result is stored (process_staging_submission
+            reserves the tag); without it the new tag is only a preview.
 
     Returns:
-        Dict with accession, needs_review, filename, uploader (same shape as perform_database_insertion)
+        Dict with accession, needs_review, filename, uploader (same shape as perform_database_insertion).
+        accession is None when no tag can be given yet.
 
     Raises:
         WebValidationError: If exact duplicate same taxon
@@ -643,7 +650,9 @@ def process_submission_to_staging(
                 "sequence",
             )
         # Duplicate different taxon: use existing accession for display
-        accession_tag = duplicate_info.existing_accession or "Pending"
+        # None, not a placeholder string: a stored "Pending" was read back
+        # as an accession tag.
+        accession_tag = duplicate_info.existing_accession or None
         needs_review = True
         logger.info(
             f"Duplicate sequence from different taxon - staging only "
@@ -665,7 +674,9 @@ def process_submission_to_staging(
         else:
             if existing_ships is None:
                 existing_ships = build_accession_reference_pool()
-            accession_tag, needs_review = assign_accession(clean_seq, existing_ships)
+            accession_tag, needs_review = assign_accession(
+                clean_seq, existing_ships, mint_new=mint_new
+            )
 
     return {
         "success": True,
@@ -684,6 +695,7 @@ def perform_database_insertion(
     anno_filename: Optional[str],
     anno_date: Optional[float],
     seq_date: float,
+    session=None,
 ) -> Dict[str, Any]:
     """
     Insert processed submission into database.
@@ -694,6 +706,8 @@ def perform_database_insertion(
         anno_filename: Optional GFF filename
         anno_date: Optional GFF upload timestamp
         seq_date: FASTA upload timestamp
+        session: Optional caller-owned session; the insert then joins the
+            caller's transaction and is not committed here.
 
     Returns:
         Dict with insertion results
@@ -729,7 +743,7 @@ def perform_database_insertion(
                 # Don't fail submission if GFF parsing fails
 
         # Use SubmissionProcessor for database insertion
-        processor = SubmissionProcessor(dry_run=False)
+        processor = SubmissionProcessor(dry_run=False, session=session)
         result = processor.process_submission(processed_data)
 
         if not result["success"]:
@@ -1141,7 +1155,11 @@ def process_staging_submission(sub_id: int) -> Dict[str, Any]:
 
     if update_accession:
         staging = process_submission_to_staging(
-            processed, existing_ships=reference_pool
+            processed,
+            existing_ships=reference_pool,
+            # A new SSA is minted and reserved for this submission now, so a
+            # second submission processed before promotion cannot get it.
+            mint_new=lambda: reserve_accession("SSA", submission_id=sub_id),
         )
         result.update(staging)
     else:
