@@ -204,3 +204,5 @@ docs/
 
 !src/database/cleanup/utils/fill_taxonomy_from_ncbi.py
 !src/database/cleanup/utils/validate_genome_coordinates.py
+
+manuscript/
