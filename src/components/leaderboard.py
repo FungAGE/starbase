@@ -7,10 +7,9 @@ Shows top contributors based on number of submissions.
 
 import dash_mantine_components as dmc
 from typing import List, Dict, Any
-from sqlalchemy import text
 
 from src.config.logging import get_logger
-from src.database.sql_engine import get_submissions_session
+from src.database import sql_manager
 
 logger = get_logger(__name__)
 
@@ -26,29 +25,13 @@ def get_top_contributors(limit: int = 10) -> List[Dict[str, Any]]:
         List of dicts with contributor info
     """
     try:
-        session = get_submissions_session()
-
-        # Query to get top contributors (anonymized)
-        query = text("""
-            SELECT 
-                uploader,
-                COUNT(*) as submission_count,
-                MIN(seq_date) as first_submission,
-                MAX(seq_date) as last_submission
-            FROM submissions
-            WHERE uploader IS NOT NULL
-            GROUP BY uploader
-            ORDER BY submission_count DESC
-            LIMIT :limit
-        """)
-
-        result = session.execute(query, {"limit": limit})
+        rows = sql_manager.fetch_top_contributors(limit=limit)
         contributors = []
 
-        for row in result:
+        for row in rows:
             # Anonymize email (show first letter + domain)
-            email = row.uploader
-            if "@" in email:
+            email = row.get("uploader") or ""
+            if "@" in email and email.split("@", 1)[0]:
                 local, domain = email.split("@", 1)
                 anonymized = f"{local[0]}***@{domain}"
             else:
@@ -57,13 +40,12 @@ def get_top_contributors(limit: int = 10) -> List[Dict[str, Any]]:
             contributors.append(
                 {
                     "anonymized_email": anonymized,
-                    "submission_count": row.submission_count,
-                    "first_submission": row.first_submission,
-                    "last_submission": row.last_submission,
+                    "submission_count": row.get("submission_count"),
+                    "first_submission": row.get("first_submission"),
+                    "last_submission": row.get("last_submission"),
                 }
             )
 
-        session.close()
         return contributors
 
     except Exception as e:

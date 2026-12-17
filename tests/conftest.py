@@ -66,6 +66,42 @@ def db_session():
         session.close()
 
 
+@pytest.fixture(scope="function")
+def starbase_db(tmp_path, monkeypatch):
+    """A fresh starbase database, built like a new deployment, wired into the app.
+
+    By default a file (not :memory:) SQLite database with the app engine
+    settings (WAL, busy_timeout, foreign keys), so several connections and
+    threads can share it. With TEST_DATABASE_URL set (e.g. a throwaway
+    Postgres), that database is emptied and rebuilt instead.
+    get_starbase_session() and get_submissions_session() use it for the
+    length of the test. Yields the engine.
+    """
+    import os
+
+    from src.config.database import make_engine
+    from src.database import sql_engine
+    from src.database.views import create_views, drop_views
+
+    url = os.environ.get("TEST_DATABASE_URL") or (
+        f"sqlite:///{tmp_path / 'starbase.sqlite'}"
+    )
+    engine = make_engine(url, echo=False)
+    with engine.begin() as conn:
+        drop_views(conn)
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        create_views(conn)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(sql_engine, "StarbaseSession", Session)
+    monkeypatch.setattr(sql_engine, "SubmissionSession", Session)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture
 def chrome_options():
     """Chrome options for the webdriver"""

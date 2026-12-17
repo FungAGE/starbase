@@ -1,4 +1,5 @@
 import os
+import threading
 
 from flask import Flask, request
 from flask_compress import Compress
@@ -21,7 +22,6 @@ from src.config.celery_config import run_task, celery
 
 from src.config import backend_client
 from src.config.sentry import init_sentry
-from src.database.migrations import create_database_indexes, run_alembic_migrations
 
 
 logger = get_logger(__name__)
@@ -118,6 +118,19 @@ if IS_DEV:
     )
 
 
+def _boot_update_ip_locations():
+    """Run the IP geolocation update off the boot path.
+
+    Errors are logged and dropped: stale telemetry coordinates are not worth
+    a dead pod, and the daily beat schedule retries.
+    """
+    with server.app_context():
+        try:
+            run_task(update_ip_locations_task)
+        except Exception as e:
+            logger.error(f"Boot IP location update failed (non-fatal): {e}")
+
+
 def initialize_app():
     """Initialize app components and perform setup tasks."""
     with server.app_context():
@@ -130,14 +143,38 @@ def initialize_app():
 
         initialize_request_logs_table()
         initialize_ip_locations_table()
-        update_ip_locations_task()
+
+        # Telemetry lives on this pod whether or not the backend split is
+        # active, so geolocation has to run here either way. It must not run
+        # on the boot path: run_task() only hands work to Celery when
+        # CELERY_ENABLED is true, and otherwise calls the task inline, where
+        # each lookup costs a 1.5s rate-limit sleep plus up to three 5s
+        # provider timeouts. uvicorn binds :8000 only after this import
+        # finishes, so an inline run makes the pod unreachable (502 at the
+        # ingress) for the length of the backlog. A daemon thread keeps the
+        # work off that path under every CELERY_ENABLED setting.
+        if not IS_DEV:
+            threading.Thread(
+                target=_boot_update_ip_locations,
+                name="boot-update-ip-locations",
+                daemon=True,
+            ).start()
 
         if not backend_client.is_configured():
-            run_alembic_migrations()
-            create_database_indexes()
+            # Reached only when BACKEND_API_URL is unset, i.e. this pod serves
+            # data from its own sqlite. A migration failure here means the
+            # schema does not match the code, so let it propagate and fail the
+            # boot: a pod that starts on a half-migrated schema serves wrong
+            # data or runtime SQL errors instead of being rolled back.
+            # start-script.sh runs the migrations once before uvicorn forks
+            # its workers and sets STARBASE_MIGRATIONS_DONE. Other entry points
+            # (python app.py, tests) still migrate here.
+            if os.environ.get("STARBASE_MIGRATIONS_DONE") != "1":
+                from src.database.migrations import run_alembic_migrations
+
+                run_alembic_migrations()
 
             if not IS_DEV:
-                update_ip_locations_task()
                 try:
                     from src.database.blastdb import create_dbs
 
@@ -201,6 +238,40 @@ def log_request_hook():
 
 
 app.layout = serve_app_layout
+
+
+def _warm_dash_component_registry():
+    """Populate app.registered_paths at import, in every uvicorn worker.
+
+    Dash fills registered_paths only in _generate_scripts_html() and
+    _generate_css_dist_html(), which run inside _setup_server() -- a
+    before_request hook. _setup_server() sets its _got_first_request flag
+    before doing that work and returns early ever after, so if the layout
+    render it performs first raises, the worker is left with an empty
+    registry and serves 500 for every /_dash-component-suites/* request
+    until some later index render happens to repopulate it. The browser
+    gets no JS in that window and the page is dead.
+
+    serve_app_layout() is a callable layout, so Dash defers it to that
+    first request rather than invoking it at assignment, which is what
+    exposes us to this. Warm the registry here instead: once populated at
+    import, asset requests are served correctly no matter what any single
+    layout render does. Uses Dash internals, so recheck on a dash upgrade
+    (pinned to 2.16.1 in frontend/environment.yaml).
+    """
+    with server.test_request_context("/"):
+        try:
+            app._setup_server()
+        except Exception as e:
+            # Keep assets serving even if the layout itself is broken: these
+            # two calls are what register the paths, and _setup_server() does
+            # them after the layout render that just failed.
+            logger.error(f"Dash setup failed during registry warm-up: {e}")
+            app._generate_scripts_html()
+            app._generate_css_dist_html()
+
+
+_warm_dash_component_registry()
 
 with server.app_context():
     initialize_app()

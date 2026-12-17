@@ -70,9 +70,13 @@ def _request(
     *,
     json: Any = None,
     timeout: float = _DEFAULT_TIMEOUT,
+    max_attempts: int = _MAX_RETRIES,
 ) -> Any:
     """
     Execute a request with simple linear retry on transient errors.
+
+    Pass max_attempts=1 for a request that is not safe to repeat (an insert
+    whose first attempt may have succeeded before the timeout).
 
     Returns parsed JSON payload on success.
     Raises httpx.HTTPStatusError on non-retriable 4xx, RuntimeError on exhausted retries.
@@ -83,13 +87,13 @@ def _request(
         )
 
     last_exc: Exception | None = None
-    for attempt in range(1, _MAX_RETRIES + 1):
+    for attempt in range(1, max_attempts + 1):
         try:
             with _client(timeout) as client:
                 response = client.request(method, path, json=json)
                 if (
                     response.status_code in _RETRY_STATUS_CODES
-                    and attempt < _MAX_RETRIES
+                    and attempt < max_attempts
                 ):
                     logger.warning(
                         "Backend %s %s → %s, retry %d/%d",
@@ -97,7 +101,7 @@ def _request(
                         path,
                         response.status_code,
                         attempt,
-                        _MAX_RETRIES,
+                        max_attempts,
                     )
                     continue
                 response.raise_for_status()
@@ -109,7 +113,7 @@ def _request(
                 method,
                 path,
                 attempt,
-                _MAX_RETRIES,
+                max_attempts,
             )
         except httpx.HTTPStatusError:
             raise
@@ -120,12 +124,12 @@ def _request(
                 method,
                 path,
                 attempt,
-                _MAX_RETRIES,
+                max_attempts,
                 exc,
             )
 
     raise RuntimeError(
-        f"Backend request {method} {path} failed after {_MAX_RETRIES} attempts"
+        f"Backend request {method} {path} failed after {max_attempts} attempts"
     ) from last_exc
 
 
@@ -336,6 +340,34 @@ def promote_admin_submission(sub_id: int) -> dict:
         json={"sub_id": sub_id},
         timeout=_BLAST_TIMEOUT,
     )
+
+
+# ── Public submission queue endpoints ───────────────────────────────────────
+
+
+def create_submission(fields: dict) -> int:
+    # One attempt only: a retry after a timeout could insert the row twice.
+    return _request(
+        "POST", "/api/submissions", json={"fields": fields}, max_attempts=1
+    )["id"]
+
+
+def update_submission_record(
+    sub_id: int, accession: str = None, needs_review: bool = None
+) -> bool:
+    return _request(
+        "POST",
+        f"/api/submissions/{sub_id}/record",
+        json={"accession": accession, "needs_review": needs_review},
+    )["updated"]
+
+
+def fetch_pending_submissions(limit: int = 50) -> list:
+    return _request("GET", f"/api/submissions/pending?limit={int(limit)}")
+
+
+def fetch_top_contributors(limit: int = 10) -> list:
+    return _request("GET", f"/api/submissions/contributors?limit={int(limit)}")
 
 
 # ── Curation / annotation review endpoints ──────────────────────────────────

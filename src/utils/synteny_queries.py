@@ -365,7 +365,8 @@ def search_genes_by_target(target_id, ship_ids=None):
         )
         if ship_ids:
             query = query.filter(Gff.ship_id.in_(ship_ids))
-        query = query.filter(Gff.attributes.like(f'%Target_ID={target_id}%'))
+        # ilike: SQLite LIKE ignores case, Postgres LIKE does not.
+        query = query.filter(Gff.attributes.ilike(f'%Target_ID={target_id}%'))
         query = query.order_by(Ships.id, Gff.start)
         
         results = []

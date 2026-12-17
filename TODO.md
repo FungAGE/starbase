@@ -29,10 +29,12 @@ SSBXXXXXX.X : individual ships
 - switch to more direct comparisons for synteny viewer, the table is overwhelming for a user
 - blast page
   - does a sequence with many N's result in a truncated blast result(s)?
-- fix horizontal scroll on the modals: it's making the close button hard to click
-- submission page
-  - instead of a text field for annotation method, have radio buttons, and a custom field
-  - discourage people from just submitting raw starfish output
+- [x] fix horizontal scroll on the modals: it's making the close button hard to click
+  - legacy JS modal fixed in b13ed20; native dmc modals + blast results modal covered by overflow-safety CSS in styles.css
+- [x] submission page
+  - [x] instead of a text field for annotation method, have radio buttons, and a custom field
+  - [x] discourage people from just submitting raw starfish output
+    - orange hint shown when "starfish" is selected
 
 
 

@@ -96,10 +96,8 @@ TABLE_CONFIG = {
     "starship_features": {"sql_table": "starship_features", "pk": "id"},
 }
 
-# SQLite reserved / quoted column names in UPDATE statements
-SQL_QUOTED_COLS = {"class", "order", "source"}
-
-# Columns that should be stored as integers (SQLite booleans)
+# Columns stored as booleans; grid values ("true", "1", "yes") are converted
+# to Python bools before binding.
 BOOLEAN_COLS = {"needs_review"}
 
 # Grid IDs keyed by table_key -- used for batch save/discard
@@ -118,6 +116,10 @@ GRID_IDS = {
 
 
 def sql_col_ref(col_id):
-    if col_id in SQL_QUOTED_COLS:
-        return f"`{col_id}`"
-    return col_id
+    """Quote a (whitelisted) column name for raw SQL.
+
+    Double quotes are standard SQL and work on SQLite and Postgres. They
+    cover reserved words (class, order) and keep camelCase names
+    (familyName) from being folded to lower case by Postgres.
+    """
+    return '"' + col_id.replace('"', '""') + '"'

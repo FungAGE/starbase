@@ -1,169 +1,67 @@
-from sqlalchemy import text
-from src.database.sql_engine import get_starbase_session
+"""Schema setup for the starbase database: Alembic upgrade, or create on a fresh database.
+
+Works on any SQLAlchemy dialect (SQLite now, Postgres after the migration):
+the URL comes from settings.STARBASE_DATABASE_URL (DATABASE_URL env var, or
+the SQLite file under DATA_DIR).
+
+Run it once per deploy, before the web workers start (start-script.sh,
+backend/start-script.sh), never from every worker.
+"""
+
+import os
+
+from sqlalchemy import inspect
 
 from src.config.logging import get_logger
 
 logger = get_logger(__name__)
 
 
-def ensure_type_ship_column():
-    """Add type_ship column to ships table if it doesn't exist."""
-    with get_starbase_session() as session:
-        result = session.execute(text("PRAGMA table_info(ships)"))
-        columns = [row[1] for row in result]
-        if "type_ship" not in columns:
-            session.execute(text("ALTER TABLE ships ADD COLUMN type_ship VARCHAR"))
-            logger.info("Added type_ship column to ships table")
+def alembic_config(url=None):
+    """Alembic Config for the starbase database (or for url, if given)."""
+    from alembic.config import Config
+    from src.config.settings import PROJECT_ROOT, STARBASE_DATABASE_URL
+
+    cfg = Config(os.path.join(PROJECT_ROOT, "alembic.ini"))
+    # ConfigParser interpolation: a literal % in a password must be doubled.
+    cfg.set_main_option(
+        "sqlalchemy.url", str(url or STARBASE_DATABASE_URL).replace("%", "%%")
+    )
+    # Tells alembic/env.py not to replace this URL with DATABASE_URL.
+    cfg.attributes["explicit_url"] = True
+    return cfg
 
 
-def _is_fresh_database(db_path: str) -> bool:
-    """True if db_path doesn't exist yet or has no tables at all."""
-    import os
-    import sqlite3
-
-    if not os.path.exists(db_path):
-        return True
-    conn = sqlite3.connect(db_path)
-    try:
-        cursor = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table'")
-        return cursor.fetchone()[0] == 0
-    finally:
-        conn.close()
+def _is_fresh_database(engine) -> bool:
+    """True if the database has no tables at all."""
+    return not inspect(engine).get_table_names()
 
 
 def run_alembic_migrations():
-    """Apply pending Alembic migrations to starbase.sqlite."""
-    import os
-    from alembic.config import Config
+    """Bring the starbase database schema to Alembic head.
+
+    A fresh (empty) database is built straight from the models and stamped
+    at head; replaying the SQLite-era revision history is neither needed nor
+    portable.
+    """
     from alembic import command
-    from src.config.settings import DB_PATHS, PROJECT_ROOT
+    from src.config.database import starbase_engine
 
-    db_path = DB_PATHS["starbase"]
-    cfg = Config(os.path.join(PROJECT_ROOT, "alembic.ini"))
-    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    cfg = alembic_config()
+    target = starbase_engine.url.render_as_string(hide_password=True)
 
-    if _is_fresh_database(db_path):
+    if _is_fresh_database(starbase_engine):
         from src.database.models.schema import Base
-        from src.config.database import starbase_engine
+        from src.database.views import create_views
 
-        logger.info("Fresh database at %s -- creating schema directly", db_path)
+        logger.info("Fresh database at %s -- creating schema directly", target)
         Base.metadata.create_all(starbase_engine)
+        with starbase_engine.begin() as conn:
+            create_views(conn)
         command.stamp(cfg, "head")
         logger.info("Fresh database schema created and stamped at head")
         return
 
-    logger.info("Running Alembic migrations on %s", db_path)
+    logger.info("Running Alembic migrations on %s", target)
     command.upgrade(cfg, "head")
     logger.info("Alembic migrations complete")
-
-
-def create_database_indexes():
-    """Create indexes to optimize database queries"""
-
-    # Ensure type_ship column exists (for type ship selection logic)
-    ensure_type_ship_column()
-
-    # Check if indexes already exist by querying sqlite_master
-    existing_indexes_query = """
-    SELECT name FROM sqlite_master 
-    WHERE type='index' AND name LIKE 'idx_%'
-    """
-    with get_starbase_session() as session:
-        existing_indexes = {
-            row[0] for row in session.execute(text(existing_indexes_query))
-        }
-
-        logger.info(f"Found {len(existing_indexes)} existing indexes")
-
-        indexes = [
-            # joined_ships indexes
-            (
-                "idx_joined_ships_curated",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_curated ON joined_ships(curated_status)",
-            ),
-            (
-                "idx_joined_ships_accession_id",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_accession_id ON joined_ships(accession_id)",
-            ),
-            (
-                "idx_joined_ships_tax_id",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_tax_id ON joined_ships(tax_id)",
-            ),
-            (
-                "idx_joined_ships_ship_family_id",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_ship_family_id ON joined_ships(ship_family_id)",
-            ),
-            (
-                "idx_joined_ships_ship_navis_id",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_ship_navis_id ON joined_ships(ship_navis_id)",
-            ),
-            (
-                "idx_joined_ships_ship_haplotype_id",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_ship_haplotype_id ON joined_ships(ship_haplotype_id)",
-            ),
-            (
-                "idx_joined_ships_genome_id",
-                "CREATE INDEX IF NOT EXISTS idx_joined_ships_genome_id ON joined_ships(genome_id)",
-            ),
-            # accessions indexes
-            (
-                "idx_accessions_tag",
-                "CREATE INDEX IF NOT EXISTS idx_accessions_tag ON accessions(accession_tag)",
-            ),
-            (
-                "idx_accessions_id",
-                "CREATE INDEX IF NOT EXISTS idx_accessions_id ON accessions(id)",
-            ),
-            # taxonomy indexes
-            (
-                "idx_taxonomy_name",
-                "CREATE INDEX IF NOT EXISTS idx_taxonomy_name ON taxonomy(name)",
-            ),
-            (
-                "idx_taxonomy_taxid",
-                "CREATE INDEX IF NOT EXISTS idx_taxonomy_taxid ON taxonomy(taxID)",
-            ),
-            # family_names indexes
-            (
-                "idx_family_names_reference",
-                "CREATE INDEX IF NOT EXISTS idx_family_names_reference ON family_names(type_element_reference)",
-            ),
-            (
-                "idx_family_names_family",
-                "CREATE INDEX IF NOT EXISTS idx_family_names_family ON family_names(familyName)",
-            ),
-            # ships indexes
-            (
-                "idx_ships_accession_id",
-                "CREATE INDEX IF NOT EXISTS idx_ships_accession_id ON ships(accession_id)",
-            ),
-            # gff indexes
-            (
-                "idx_gff_ship_id",
-                "CREATE INDEX IF NOT EXISTS idx_gff_ship_id ON gff(ship_id)",
-            ),
-        ]
-
-        created_count = 0
-        try:
-            for index_name, index_sql in indexes:
-                if index_name not in existing_indexes:
-                    logger.debug(f"Creating index: {index_name}")
-                    session.execute(text(index_sql))
-                    created_count += 1
-                else:
-                    logger.debug(f"Index {index_name} already exists, skipping")
-
-            if created_count > 0:
-                session.commit()
-                logger.info(
-                    f"Successfully created {created_count} new database indexes"
-                )
-            else:
-                logger.info(
-                    "All database indexes already exist, no new indexes created"
-                )
-        except Exception as e:
-            logger.error(f"Error creating indexes: {str(e)}")
-            session.rollback()
-            raise

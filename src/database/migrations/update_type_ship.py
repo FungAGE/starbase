@@ -31,10 +31,11 @@ def main():
     )
     args = parser.parse_args()
 
-    from src.database.migrations import ensure_type_ship_column
+    from src.database.migrations import run_alembic_migrations
     from src.database.type_ship_utils import update_type_ship_in_db
 
-    ensure_type_ship_column()
+    # ships.type_ship is added by Alembic revision p9q0r1s2t3u4.
+    run_alembic_migrations()
     n = update_type_ship_in_db(seed=args.seed)
     print(f"Updated {n} ships as type_ship=1")
 

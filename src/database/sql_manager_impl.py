@@ -60,15 +60,15 @@ def _fetch_meta_data_full():
     # j3k4l5m6n7o8_* for is_deleted filtering, k4l5m6n7o8p9_* for genus/species/class)
     # mirroring the join previously duplicated here as an inline query.
     meta_query = """
-                SELECT curated_status, starshipID,
+                SELECT curated_status, "starshipID",
                     ship_id, joined_ship_id,
                     ship_accession_tag,
                     ship_version_tag,
                     ship_accession_display,
-                    taxID, strain, "order", family, name, genus, species, "class",
-                    elementLength, upDR, downDR, contigID, captainID, elementBegin, elementEnd,
-                    familyName, type_element_reference, navis_name, navis_activity, haplotype_name, haplotype_activity,
-                    ome, genome_version as version, genomeSource, citation, assembly_accession,
+                    "taxID", strain, "order", family, name, genus, species, "class",
+                    "elementLength", "upDR", "downDR", "contigID", "captainID", "elementBegin", "elementEnd",
+                    "familyName", type_element_reference, navis_name, navis_activity, haplotype_name, haplotype_activity,
+                    ome, genome_version as version, "genomeSource", citation, assembly_accession,
                     md5, rev_comp_md5, type_ship,
                     accession_tag, version_tag, accession_display
                 FROM ships_with_metadata
@@ -120,10 +120,10 @@ def fetch_paper_data():
     with _session() as session:
         try:
             paper_query = """
-            SELECT p.Title, p.Author, p.PublicationYear, p.DOI, p.Url, 
-                   p.shortCitation, f.familyName, f.type_element_reference
+            SELECT p."Title", p."Author", p."PublicationYear", p."DOI", p."Url", 
+                   p."shortCitation", f."familyName", f.type_element_reference
             FROM papers p
-            LEFT JOIN family_names f ON p.shortCitation = f.type_element_reference
+            LEFT JOIN family_names f ON p."shortCitation" = f.type_element_reference
             """
             paper_df = pd.read_sql_query(paper_query, session.bind)
             if paper_df.empty:
@@ -190,14 +190,14 @@ def fetch_ships(
                 sm.ship_accession_tag,
                 sm.ship_accession_display,
                 sm.curated_status,
-                sm.starshipID,
-                sm.elementBegin,
-                sm.elementEnd,
-                sm.contigID,
+                sm."starshipID",
+                sm."elementBegin",
+                sm."elementEnd",
+                sm."contigID",
                 sm.name,
                 sm.family,
                 sm."order",
-                sm.familyName,
+                sm."familyName",
                 sm.navis_name,
                 sm.haplotype_name,
                 sm.assembly_accession,
@@ -205,7 +205,7 @@ def fetch_ships(
                 sm.sequence,
                 sm.md5,
                 sm.rev_comp_md5,
-                sm.captainID"""
+                sm."captainID" """
         else:
             select_cols = """
                 sm.accession_tag,
@@ -214,19 +214,19 @@ def fetch_ships(
                 sm.ship_accession_tag,
                 sm.ship_accession_display,
                 sm.curated_status,
-                sm.starshipID,
-                sm.elementBegin,
-                sm.elementEnd,
-                sm.contigID,
+                sm."starshipID",
+                sm."elementBegin",
+                sm."elementEnd",
+                sm."contigID",
                 sm.name,
                 sm.family,
                 sm."order",
-                sm.familyName,
+                sm."familyName",
                 sm.navis_name,
                 sm.haplotype_name,
                 sm.assembly_accession,
                 sm.type_ship,
-                sm.captainID"""
+                sm."captainID" """
 
         query = f"""
         SELECT DISTINCT
@@ -438,16 +438,16 @@ def fetch_captains(
                 NULLIF(TRIM(COALESCE(CAST(cm.accession_tag AS TEXT), '')), ''),
                 NULLIF(TRIM(COALESCE(CAST(cm.ship_accession_display AS TEXT), '')), ''),
                 NULLIF(TRIM(COALESCE(CAST(cm.ship_accession_tag AS TEXT), '')), ''),
-                NULLIF(TRIM(COALESCE(CAST(cm.starshipID AS TEXT), '')), ''),
+                NULLIF(TRIM(COALESCE(CAST(cm."starshipID" AS TEXT), '')), ''),
                 'captain_' || CAST(cm.captain_row_id AS TEXT)
             ) AS accession_display,
             cm.curated_status,
-            cm.starshipID,
-            cm.captainID as captain_id,
+            cm."starshipID",
+            cm."captainID" as captain_id,
             cm.captain_sequence as "sequence",
             cm.navis_name,
             cm.haplotype_name,
-            cm.captainID as captain_id_col
+            cm."captainID" as captain_id_col
         FROM captains_with_metadata cm
         WHERE """ + " AND ".join(where_clauses)
     else:
@@ -459,8 +459,8 @@ def fetch_captains(
             cm.ship_accession_tag,
             cm.ship_accession_display,
             cm.curated_status,
-            cm.starshipID,
-            cm.captainID,
+            cm."starshipID",
+            cm."captainID",
             cm.navis_name,
             cm.haplotype_name
         FROM captains_with_metadata cm
@@ -586,7 +586,7 @@ def get_database_stats():
     LEFT JOIN ship_accessions sa ON sa.ship_id = j.ship_id
     LEFT JOIN taxonomy t ON j.tax_id = t.id
     LEFT JOIN ships s ON s.id = j.ship_id
-    WHERE j.ship_id IS NOT NULL AND j.is_deleted = 0
+    WHERE j.ship_id IS NOT NULL AND j.is_deleted = FALSE
     """
     with _session() as session:
         try:
@@ -610,7 +610,7 @@ def get_database_stats():
 
             # count from table "family_names"
             family_query = """
-            SELECT DISTINCT familyName
+            SELECT DISTINCT "familyName"
             FROM family_names
             """
             family_df = pd.read_sql_query(family_query, session.bind)

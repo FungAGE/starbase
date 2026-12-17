@@ -221,6 +221,28 @@
     align-self: flex-start;
 }
 
+/* Modals — keep content inside the panel so the close button stays reachable */
+.mantine-Modal-body {
+    overflow-x: hidden;
+}
+
+.mantine-Modal-body .mantine-Group-root,
+.mantine-Modal-body .mantine-Group-root > * {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.mantine-Modal-body .mantine-Text-root,
+.mantine-Modal-body .mantine-Anchor-root {
+    overflow-wrap: anywhere;
+}
+
+/* Blast results modal — pin the sticky header (and its close button) in
+   place while wide result tables are scrolled horizontally */
+#blast-js-modal > div > div:first-of-type {
+    left: 0;
+}
+
 @media (max-width: 48em) {
     .submit-page-container {
         padding: var(--mantine-spacing-md);

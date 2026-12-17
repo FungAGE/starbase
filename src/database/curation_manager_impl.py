@@ -179,10 +179,10 @@ def update_annotation(annotation_id: int, changes: dict, changed_by: str) -> dic
 
 
 _SHIPS_OVERVIEW_QUERY = """
-    SELECT j.id, j.starshipID, j.curated_status, j.evidence, j.source,
+    SELECT j.id, j."starshipID", j.curated_status, j.evidence, j.source,
            j.ship_accession_id,
            a.accession_tag, sa.ship_accession_tag,
-           f.familyName, n.navis_name, h.haplotype_name,
+           f."familyName", n.navis_name, h.haplotype_name,
            t.name AS taxonomy_name, t.genus, t.species,
            s.sequence_length
     FROM joined_ships j
@@ -193,7 +193,7 @@ _SHIPS_OVERVIEW_QUERY = """
     LEFT JOIN haplotype_names h ON j.ship_haplotype_id = h.id
     LEFT JOIN taxonomy t ON j.tax_id = t.id
     LEFT JOIN ships s ON j.ship_id = s.id
-    WHERE j.is_deleted = 0
+    WHERE j.is_deleted = FALSE
     ORDER BY j.id DESC
 """
 
