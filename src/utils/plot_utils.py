@@ -37,13 +37,17 @@ def create_sunburst_plot(df, type, title_switch=True, cache_bust=None):
         "ship": {
             "groups": ["familyName"],
             "title": "Starships by Family/Navis",
-            "color_sequence": px.colors.qualitative.Set3,  # Discrete colors for families
+            # CVD-safe (Tol/CARTOColors "Safe"), 11 colors == 11 familyName categories, no recycling
+            "color_sequence": px.colors.qualitative.Safe,
             "hover_data": ["count", "nunique", "duplicates"],
         },
         "tax": {
             "groups": ["order", "family"],
             "title": "Starships by Order/Family",
-            "color_sequence": px.colors.qualitative.Pastel,  # Discrete colors for taxonomy
+            # 19 order categories exceed any CVD-vetted qualitative palette's safe size (~12);
+            # Dark24 avoids color recycling but is not CVD-verified for this many categories -
+            # on-wedge text labels (textinfo="label+percent parent" below) remain the real disambiguator
+            "color_sequence": px.colors.qualitative.Dark24,
             "hover_data": ["count", "nunique"],
         },
     }
